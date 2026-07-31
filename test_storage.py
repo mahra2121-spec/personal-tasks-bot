@@ -32,6 +32,32 @@ class TaskStorageTest(unittest.TestCase):
             self.assertEqual(tasks[0].deadline_at, 1783692000)
             self.assertEqual(tasks[0].importance, "medium")
             self.assertFalse(tasks[0].is_done)
+            self.assertEqual(tasks[0].category, "personal")
+
+    def test_tasks_can_be_split_into_personal_and_work(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            storage = TaskStorage(Path(directory) / "tasks.db")
+            personal = storage.add_task(
+                user_id=1,
+                text="Book dentist",
+                deadline_at=None,
+                importance="medium",
+                category="personal",
+            )
+            work = storage.add_task(
+                user_id=1,
+                text="Send report",
+                deadline_at=None,
+                importance="high",
+                category="work",
+            )
+
+            tasks = storage.list_tasks(user_id=1)
+
+            self.assertEqual(
+                {task.id: task.category for task in tasks},
+                {personal.id: "personal", work.id: "work"},
+            )
 
     def test_tasks_are_sorted_by_deadline_with_empty_deadlines_last(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -12,6 +12,7 @@ class Task:
     id: int
     user_id: int
     text: str
+    category: str
     deadline_at: int | None
     importance: str
     is_done: bool
@@ -50,6 +51,7 @@ class TaskStorage:
 
             _ensure_column(connection, "tasks", "deadline_at", "INTEGER")
             _ensure_column(connection, "tasks", "importance", "TEXT NOT NULL DEFAULT 'medium'")
+            _ensure_column(connection, "tasks", "category", "TEXT NOT NULL DEFAULT 'personal'")
             _ensure_column(connection, "tasks", "reminder_sent_at", "TEXT")
             _ensure_column(connection, "tasks", "reminder_before_sent_at", "TEXT")
             _ensure_column(connection, "tasks", "reminder_due_sent_at", "TEXT")
@@ -80,38 +82,46 @@ class TaskStorage:
             connection.execute("CREATE INDEX IF NOT EXISTS idx_ideas_user ON ideas(user_id, id)")
 
     def add_task(
-        self, user_id: int, text: str, deadline_at: int | None, importance: str
+        self,
+        user_id: int,
+        text: str,
+        deadline_at: int | None,
+        importance: str,
+        category: str = "personal",
     ) -> Task:
         normalized_text = text.strip()
         if not normalized_text:
             raise ValueError("Task text cannot be empty")
         if importance not in {"low", "medium", "high"}:
             raise ValueError("Unknown task importance")
+        if category not in {"personal", "work"}:
+            raise ValueError("Unknown task category")
 
         now = _utc_now()
         with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 """
-                INSERT INTO tasks(user_id, text, deadline_at, importance, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO tasks(user_id, text, category, deadline_at, importance, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (user_id, normalized_text, deadline_at, importance, now),
+                (user_id, normalized_text, category, deadline_at, importance, now),
             )
             task_id = int(cursor.lastrowid)
 
         return Task(
-            task_id,
-            user_id,
-            normalized_text,
-            deadline_at,
-            importance,
-            False,
-            None,
-            None,
-            None,
-            None,
-            now,
-            None,
+            id=task_id,
+            user_id=user_id,
+            text=normalized_text,
+            category=category,
+            deadline_at=deadline_at,
+            importance=importance,
+            is_done=False,
+            reminder_sent_at=None,
+            reminder_before_sent_at=None,
+            reminder_due_sent_at=None,
+            reminder_after_sent_at=None,
+            created_at=now,
+            done_at=None,
         )
 
     def list_tasks(self, user_id: int, include_done: bool = False) -> list[Task]:
@@ -286,6 +296,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         id=row["id"],
         user_id=row["user_id"],
         text=row["text"],
+        category=row["category"],
         deadline_at=row["deadline_at"],
         importance=row["importance"],
         is_done=bool(row["is_done"]),
@@ -325,6 +336,7 @@ def _create_tasks_table(connection: sqlite3.Connection) -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             user_id INTEGER NOT NULL,
             text TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'personal',
             deadline_at INTEGER,
             importance TEXT NOT NULL DEFAULT 'medium',
             is_done INTEGER NOT NULL DEFAULT 0,
@@ -348,16 +360,17 @@ def _migrate_tasks_deadline_to_integer(connection: sqlite3.Connection) -> None:
         connection.execute(
             """
             INSERT INTO tasks(
-                id, user_id, text, deadline_at, importance, is_done,
+                id, user_id, text, category, deadline_at, importance, is_done,
                 reminder_sent_at, reminder_before_sent_at, reminder_due_sent_at,
                 reminder_after_sent_at, created_at, done_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 row["id"],
                 row["user_id"],
                 row["text"],
+                row["category"] if "category" in row.keys() else "personal",
                 _deadline_to_timestamp(row["deadline_at"]),
                 row["importance"] if "importance" in row.keys() else "medium",
                 row["is_done"],

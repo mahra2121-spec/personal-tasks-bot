@@ -61,6 +61,11 @@ IMPORTANCE_LABELS = {
     "high": "🔴 высокая",
 }
 
+CATEGORY_LABELS = {
+    "personal": "🏠 Личные",
+    "work": "💼 Рабочие",
+}
+
 MONTH_NAMES = {
     1: "Январь",
     2: "Февраль",
@@ -79,6 +84,7 @@ MONTH_NAMES = {
 
 class AddTask(StatesGroup):
     waiting_for_text = State()
+    waiting_for_category = State()
     waiting_for_deadline = State()
     waiting_for_time = State()
     waiting_for_importance = State()
@@ -166,13 +172,27 @@ async def _handle_task_text(message: Message, state: FSMContext, text: str) -> N
         return
 
     await state.update_data(task_text=text)
+    await state.set_state(AddTask.waiting_for_category)
+    await message.answer("К какой категории относится задача?", reply_markup=ReplyKeyboardRemove())
+    await message.answer("Категория:", reply_markup=_category_keyboard())
+
+
+@dispatcher.callback_query(AddTask.waiting_for_category, F.data.startswith("category:"))
+async def receive_task_category(callback: CallbackQuery, state: FSMContext) -> None:
+    category = callback.data.split(":", maxsplit=1)[1] if callback.data else ""
+    if category not in CATEGORY_LABELS:
+        await callback.answer("Неизвестная категория")
+        return
+
+    await state.update_data(task_category=category)
     await state.set_state(AddTask.waiting_for_deadline)
-    await message.answer(
+    await callback.message.answer(
         "Когда дедлайн? Можно выбрать дату или оставить без дедлайна.",
         reply_markup=_deadline_keyboard(),
     )
     today = datetime.now(LOCAL_TIMEZONE).date()
-    await message.answer("Дата:", reply_markup=_calendar_keyboard(today.year, today.month))
+    await callback.message.answer("Дата:", reply_markup=_calendar_keyboard(today.year, today.month))
+    await callback.answer()
 
 
 async def _handle_task_deadline(message: Message, state: FSMContext, deadline_text: str) -> None:
@@ -182,9 +202,10 @@ async def _handle_task_deadline(message: Message, state: FSMContext, deadline_te
         return
 
     deadline = _parse_deadline(deadline_text)
-    if deadline is None:
+    if deadline is None or deadline.minute != 0:
         await message.answer(
-            "Не смогла распознать дедлайн. Пример: 25.07 18:00 или завтра 09:30. "
+            "Не смогла распознать дедлайн. Укажите только целый час, например: "
+            "25.07 18:00 или завтра 09:00. "
             "Можно нажать «Без дедлайна»."
         )
         return
@@ -199,9 +220,10 @@ async def _handle_new_task_deadline(message: Message, state: FSMContext, deadlin
         return
 
     deadline = _parse_deadline(deadline_text)
-    if deadline is None:
+    if deadline is None or deadline.minute != 0:
         await message.answer(
-            "Не смогла разобрать дедлайн. Выберите дату в календаре, напишите дату текстом "
+            "Не смогла разобрать дедлайн. Выберите дату и целый час в календаре, "
+            "напишите время с минутами 00 "
             "или нажмите «Без дедлайна»."
         )
         return
@@ -253,27 +275,18 @@ async def select_deadline_time(callback: CallbackQuery, state: FSMContext) -> No
     action = parts[1] if len(parts) > 1 else ""
 
     if action == "hour" and len(parts) == 3:
-        current_state = await state.get_state()
-        if current_state == EditTaskDeadline.waiting_for_time.state:
-            await state.update_data(edit_deadline_hour=int(parts[2]))
-        else:
-            await state.update_data(deadline_hour=int(parts[2]))
-        await callback.message.answer("Минуты:", reply_markup=_minute_keyboard())
-        await callback.answer()
-        return
-
-    if action == "minute" and len(parts) == 3:
+        selected_hour = int(parts[2])
         data = await state.get_data()
         current_state = await state.get_state()
         if current_state == EditTaskDeadline.waiting_for_time.state:
             selected_date = date.fromisoformat(data["edit_deadline_date"])
-            selected_time = time(hour=int(data["edit_deadline_hour"]), minute=int(parts[2]))
+            selected_time = time(hour=selected_hour)
             await _save_new_deadline(callback.message, state, _deadline_to_timestamp(selected_date, selected_time))
             await callback.answer()
             return
 
         selected_date = date.fromisoformat(data["deadline_date"])
-        selected_time = time(hour=int(data["deadline_hour"]), minute=int(parts[2]))
+        selected_time = time(hour=selected_hour)
         deadline = datetime.combine(selected_date, selected_time, tzinfo=LOCAL_TIMEZONE)
         await state.update_data(deadline_at=_to_utc_timestamp(deadline))
         await _ask_importance(callback.message, state)
@@ -296,6 +309,7 @@ async def receive_task_importance(callback: CallbackQuery, state: FSMContext) ->
         text=data["task_text"],
         deadline_at=data["deadline_at"],
         importance=importance,
+        category=data["task_category"],
     )
     await state.clear()
     await callback.message.answer(
@@ -615,6 +629,17 @@ def _importance_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def _category_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🏠 Личная", callback_data="category:personal"),
+                InlineKeyboardButton(text="💼 Рабочая", callback_data="category:work"),
+            ]
+        ]
+    )
+
+
 def _calendar_keyboard(year: int, month: int) -> InlineKeyboardMarkup:
     today = datetime.now(LOCAL_TIMEZONE).date()
     previous_year, previous_month = _shift_month(year, month, -1)
@@ -664,17 +689,6 @@ def _hour_keyboard() -> InlineKeyboardMarkup:
             ]
         )
     return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def _minute_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text=f":{minute:02d}", callback_data=f"time:minute:{minute}")
-                for minute in [0, 15, 30, 45]
-            ]
-        ]
-    )
 
 
 def _task_actions_keyboard(task_id: int) -> InlineKeyboardMarkup:
@@ -806,14 +820,19 @@ def _format_tasks(tasks: list[Task]) -> str:
         return "Пока задач нет. Можно добавить первую."
 
     lines = ["Ваши задачи:"]
-    for task in tasks:
-        lines.append(_format_task_for_list(task))
+    for category in ("personal", "work"):
+        category_tasks = [task for task in tasks if task.category == category]
+        if not category_tasks:
+            continue
+        lines.append(CATEGORY_LABELS[category])
+        lines.extend(_format_task_for_list(task) for task in category_tasks)
 
     return "\n\n".join(lines)
 
 
 def _format_task(task: Task) -> str:
     lines = [f"#{task.id} {task.text}"]
+    lines.append(CATEGORY_LABELS.get(task.category, task.category))
     lines.append(f"📅 {_format_deadline(task.deadline_at)}")
     lines.append(IMPORTANCE_LABELS.get(task.importance, task.importance))
     if task.is_done:
